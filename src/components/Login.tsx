@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { startAuthentication } from "@simplewebauthn/browser";
+import { motion } from "framer-motion";
 import { api } from "../api.ts";
-import { Icon } from "./Icons.tsx";
+import { softSpring } from "./ui.tsx";
 
 export function Login({ status, onDone }: { status: { passkeys: number; ownerConfigured: boolean; emailDelivery: string }; onDone: () => void }) {
   const [email, setEmail] = useState("");
@@ -17,7 +18,7 @@ export function Login({ status, onDone }: { status: { passkeys: number; ownerCon
       await api("/auth/passkey/login/verify", { body: { response } });
       onDone();
     } catch (e) {
-      setMsg((e as Error).name === "NotAllowedError" ? "Passkey sign-in was cancelled." : (e as Error).message);
+      setMsg((e as Error).name === "NotAllowedError" ? "Sign-in was cancelled." : (e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -28,7 +29,7 @@ export function Login({ status, onDone }: { status: { passkeys: number; ownerCon
     setBusy(true);
     try {
       const r = await api<{ message: string }>("/auth/magic/request", { body: { email } });
-      setMsg(r.message + (status.emailDelivery === "server-log" ? " (Email isn't configured, so check the server log for the link.)" : ""));
+      setMsg(r.message + (status.emailDelivery === "server-log" ? " Email isn't configured, so the link is in the server log." : ""));
     } catch (e) {
       setMsg((e as Error).message);
     } finally {
@@ -36,30 +37,31 @@ export function Login({ status, onDone }: { status: { passkeys: number; ownerCon
     }
   };
 
+  const hasKey = status.passkeys > 0;
   return (
     <div className="login">
-      <div className="login-card glass">
-        <div className="reactor" />
+      <motion.div className="login-card" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={softSpring}>
+        <img className="app-icon" src="/icons/icon-192.png" alt="" />
         <h1>Command Center</h1>
-        <p>Private. Sign in to continue.</p>
-        {status.passkeys > 0 && (
-          <button className="btn primary" onClick={passkey} disabled={busy}>
-            <Icon name="key" size={16} /> Sign in with passkey
+        <p>Sign in to continue.</p>
+        {hasKey && (
+          <button className="btn filled large" onClick={passkey} disabled={busy}>
+            Sign in with Passkey
           </button>
         )}
-        {status.passkeys > 0 && <div className="divider">or</div>}
+        {hasKey && <div className="or">or</div>}
         {!status.ownerConfigured ? (
           <div className="note">Set OWNER_EMAIL on the server to enable sign-in.</div>
         ) : (
           <form onSubmit={magic}>
-            <input className="input" type="email" autoComplete="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-            <button className={`btn ${status.passkeys > 0 ? "" : "primary"}`} disabled={busy || !email}>
-              Email me a sign-in link
+            <input className="form-input" type="email" autoComplete="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required aria-label="Email" />
+            <button className={`btn large ${hasKey ? "" : "filled"}`} disabled={busy || !email}>
+              Continue with Email
             </button>
           </form>
         )}
         {msg && <div className="note">{msg}</div>}
-      </div>
+      </motion.div>
     </div>
   );
 }

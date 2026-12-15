@@ -1,106 +1,94 @@
 import { useStore } from "../store.tsx";
-import { AddForm, DueChip, ItemRow, List, QuickAdd, SectionLabel, Stat } from "../components/ui.tsx";
+import { AddRow, Due, ItemRow, List, Metric, PageHead, Row, Section, Sub } from "../components/ui.tsx";
+import { Icon } from "../components/Icons.tsx";
 import { cashFlow, money, toNum } from "../../shared/logic.ts";
 import { friendlyDate } from "../../shared/dates.ts";
+import type { RecordItem } from "../../shared/schema.ts";
 
-export function MoneyModule({ expanded }: { expanded: boolean }) {
+function useMoney() {
   const { records, today } = useStore();
   const cf = cashFlow(records, today);
-  const accounts = (records.accounts ?? []).filter((a) => !a.done);
   const bills = (records.bills ?? []).filter((b) => !b.done);
   const debts = (records.debts ?? []).filter((d) => !d.done);
-  const totalDebt = debts.reduce((s, d) => s + toNum(d.balance), 0);
-  const recentlyPaid = (b: { last_done: string | null }) => !!b.last_done && b.last_done >= today.slice(0, 8) + "01";
-  const visibleBills = expanded ? bills : bills.slice(0, 5);
+  const accounts = (records.accounts ?? []).filter((a) => !a.done);
+  const paidThisMonth = (r: RecordItem) => !!r.last_done && r.last_done >= today.slice(0, 8) + "01";
+  return { records, today, cf, bills, debts, accounts, paidThisMonth, totalDebt: debts.reduce((s, d) => s + toNum(d.balance), 0) };
+}
 
+export function MoneyWidget() {
+  const m = useMoney();
   return (
-    <div>
-      <div className="stats">
-        <Stat k="Available now" v={money(cf.available)} s="checking + cash" />
-        <Stat k={`Left at payday`} v={money(cf.projected)} tone={cf.projected < 0 ? "neg" : "pos"} s={cf.next_payday ? `${friendlyDate(cf.next_payday, today)} · ${money(cf.total_out)} out` : "add a payday"} />
-        {expanded && <Stat k="Total debt" v={money(totalDebt)} s={`${debts.length} accounts`} />}
-        {expanded && cf.payday_amount > 0 && <Stat k="Next paycheck" v={money(cf.payday_amount)} s={friendlyDate(cf.next_payday, today)} />}
+    <>
+      <div className="metrics">
+        <Metric k="Available" v={money(m.cf.available)} />
+        <Metric k={m.cf.next_payday ? `After bills · ${friendlyDate(m.cf.next_payday, m.today)}` : "After bills"} v={money(m.cf.projected)} tone={m.cf.projected < 0 ? "red" : undefined} />
       </div>
-
-      <div className={expanded ? "two-col" : undefined}>
-        <div>
-          <SectionLabel count={bills.length}>Upcoming bills</SectionLabel>
-          <List
-            items={visibleBills}
-            empty="No bills yet."
-            render={(b) => (
-              <ItemRow
-                item={b}
-                checked={false}
-                sub={[recentlyPaid(b) ? `Paid ${friendlyDate(b.last_done, today)}${b.last_paid_amount ? ` (${money(b.last_paid_amount)})` : ""}` : "Not paid", b.autopay ? "autopay" : null, b.recurrence !== "monthly" ? String(b.recurrence) : null].filter(Boolean).join(" · ")}
-                right={
-                  <>
-                    <span className="amount">{money(b.amount)}</span>
-                    <DueChip date={b.due_date} today={today} />
-                  </>
-                }
-              />
-            )}
-          />
-          {!expanded && bills.length > 5 && <div className="faint" style={{ fontSize: 12.5, padding: "4px 8px" }}>+{bills.length - 5} more</div>}
-          {expanded ? <AddForm collection="bills" /> : <QuickAdd collection="bills" placeholder="Add bill…" />}
-
-          {expanded && (
-            <>
-              <SectionLabel>Cash flow to next payday</SectionLabel>
-              {cf.outflows.length === 0 ? (
-                <div className="empty">Nothing scheduled before {cf.next_payday ? friendlyDate(cf.next_payday, today) : "payday"}.</div>
-              ) : (
-                <div className="rows">
-                  {cf.outflows.map((o) => (
-                    <div key={o.id} className="row-main" style={{ minHeight: 36 }}>
-                      <span className="dot" style={{ background: "var(--red)" }} />
-                      <div className="row-text">{o.title}</div>
-                      <span className="faint" style={{ fontSize: 12.5 }}>{friendlyDate(o.due_date, today)}</span>
-                      <span className="amount neg">−{money(o.amount)}</span>
-                    </div>
-                  ))}
-                  <div className="row-main" style={{ minHeight: 36, borderTop: "1px solid var(--stroke)" }}>
-                    <span className="dot" />
-                    <div className="row-text" style={{ fontWeight: 600 }}>Projected balance</div>
-                    <span className={`amount ${cf.projected < 0 ? "neg" : "pos"}`}>{money(cf.projected)}</span>
-                  </div>
-                </div>
-              )}
-            </>
-          )}
+      <div className="section">
+        <div className="section-head"><h2>Upcoming bills</h2></div>
+        <div className="group">
+          <List items={m.bills} limit={4} empty="No bills yet" render={(b) => <ItemRow item={b} checked={false} sub={<Due date={b.due_date} today={m.today} />} right={<span className="value">{money(b.amount)}</span>} />} />
         </div>
-        <div>
-          <SectionLabel count={accounts.length}>Accounts</SectionLabel>
-          <List items={accounts} empty="Add your checking account to see cash flow." render={(a) => <ItemRow item={a} noCheck sub={[a.kind, a.institution].filter(Boolean).join(" · ")} right={<span className={`amount ${toNum(a.balance) < 0 ? "neg" : ""}`}>{money(a.balance)}</span>} />} />
-          {expanded && <AddForm collection="accounts" />}
+      </div>
+    </>
+  );
+}
 
-          {(expanded || debts.length > 0) && <SectionLabel count={debts.length}>Debts</SectionLabel>}
-          {(expanded ? debts : debts.slice(0, 3)).length > 0 ? (
+export function MoneyPage() {
+  const store = useStore();
+  const m = useMoney();
+  return (
+    <>
+      <PageHead title="Money" collections={["accounts", "bills", "debts", "income"]} actions={<button className="circle-btn" aria-label="New bill" onClick={() => store.newRecord("bills")}><Icon name="plus" size={18} stroke={2.4} /></button>} />
+      <div className="metrics">
+        <Metric k="Available now" v={money(m.cf.available)} s="Checking and cash" />
+        <Metric k="Left at payday" v={money(m.cf.projected)} tone={m.cf.projected < 0 ? "red" : "green"} s={m.cf.next_payday ? `${friendlyDate(m.cf.next_payday, m.today)} · ${money(m.cf.total_out)} going out` : "Add a payday"} />
+        <Metric k="Next paycheck" v={m.cf.payday_amount ? money(m.cf.payday_amount) : "—"} s={m.cf.next_payday ? friendlyDate(m.cf.next_payday, m.today) : ""} />
+        <Metric k="Total debt" v={money(m.totalDebt)} s={`${m.debts.length} account${m.debts.length === 1 ? "" : "s"}`} />
+      </div>
+      <div className="two-col">
+        <div>
+          <Section title="Bills" count={m.bills.length} foot="Checking a bill marks this cycle paid and moves it to the next due date.">
             <List
-              items={expanded ? debts : debts.slice(0, 3)}
-              empty=""
-              render={(d) => (
+              items={m.bills}
+              empty="No bills yet"
+              render={(b) => (
                 <ItemRow
-                  item={d}
+                  item={b}
                   checked={false}
-                  sub={`${money(d.balance)} · min ${money(d.min_payment)}${d.apr ? ` · ${d.apr}% APR` : ""}${recentlyPaid(d) ? ` · paid ${friendlyDate(d.last_done, today)}` : ""}`}
-                  right={<DueChip date={d.due_date} today={today} />}
+                  sub={<Sub parts={[<Due date={b.due_date} today={m.today} />, m.paidThisMonth(b) ? `Paid ${friendlyDate(b.last_done, m.today)}` : null, b.autopay ? "Autopay" : null]} />}
+                  right={<span className="value">{money(b.amount)}</span>}
                 />
               )}
             />
-          ) : expanded ? <div className="empty">No debts tracked.</div> : null}
-          {expanded && <AddForm collection="debts" />}
-
-          {expanded && (
-            <>
-              <SectionLabel>Paydays</SectionLabel>
-              <List items={records.income ?? []} empty="Add a payday to project cash flow." render={(i) => <ItemRow item={i} checked={false} sub={`${money(i.amount)} · ${i.recurrence}`} right={<DueChip date={i.due_date} today={today} />} />} />
-              <AddForm collection="income" label="New payday" />
-            </>
-          )}
+            <AddRow collection="bills" placeholder="New bill" />
+          </Section>
+          <Section title="Cash Flow to Payday" foot={m.cf.next_payday ? `Bills and minimum payments due before ${friendlyDate(m.cf.next_payday, m.today)}.` : "Add a payday to project cash flow."}>
+            <Row title="Available now" right={<span className="value">{money(m.cf.available)}</span>} />
+            {m.cf.outflows.map((o) => (
+              <Row key={o.id} title={o.title} sub={friendlyDate(o.due_date, m.today)} right={<span className="value">−{money(o.amount)}</span>} />
+            ))}
+            <Row title={<strong>Projected</strong>} right={<strong className={m.cf.projected < 0 ? "red-text" : "green-text"}>{money(m.cf.projected)}</strong>} />
+          </Section>
+        </div>
+        <div>
+          <Section title="Accounts">
+            <List items={m.accounts} empty="Add your checking account" render={(a) => <ItemRow item={a} noCheck sub={<Sub parts={[String(a.kind ?? "").replace(/^./, (c) => c.toUpperCase()), a.institution as string]} />} right={<span className={`value ${toNum(a.balance) < 0 ? "red-text" : ""}`}>{money(a.balance)}</span>} />} />
+            <button className="action-row" onClick={() => store.newRecord("accounts")}>Add Account</button>
+          </Section>
+          <Section title="Debts" count={m.debts.length}>
+            <List
+              items={m.debts}
+              empty="No debts tracked"
+              render={(d) => <ItemRow item={d} checked={false} sub={<Sub parts={[`Min ${money(d.min_payment)}`, d.apr ? `${d.apr}% APR` : null, <Due date={d.due_date} today={m.today} />]} />} right={<span className="value">{money(d.balance)}</span>} />}
+            />
+            <button className="action-row" onClick={() => store.newRecord("debts")}>Add Debt</button>
+          </Section>
+          <Section title="Paydays">
+            <List items={m.records.income ?? []} empty="No paydays" render={(i) => <ItemRow item={i} checked={false} sub={<Sub parts={[<Due date={i.due_date} today={m.today} />, String(i.recurrence ?? "")]} />} right={<span className="value">{money(i.amount)}</span>} />} />
+            <button className="action-row" onClick={() => store.newRecord("income")}>Add Payday</button>
+          </Section>
         </div>
       </div>
-    </div>
+    </>
   );
 }

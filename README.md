@@ -1,6 +1,6 @@
 # Command Center
 
-A private, single-user personal command center: dark frosted-glass dashboard, Jarvis command bar (type or voice), and a REST API your outside AI assistant can read and write.
+A private, single-user personal command center: native-feeling dark Apple-style UI (sidebar on desktop, tab bar on iPhone), Jarvis command bar (type or voice), and a REST API your outside AI assistant can read and write.
 
 - **Modules:** Today · Schedule · Money · Cleaning · Car · Fitness · Goals & Tasks · Activity log
 - **Every item** has a checkbox (done / paid), comment, due date and history. Recurring items (bills, debts, paydays, chores, checklist, car service) roll forward when checked off.

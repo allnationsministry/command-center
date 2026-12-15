@@ -1,60 +1,101 @@
 import { useEffect, useState } from "react";
-import { api, timeAgo } from "../api.ts";
+import { api } from "../api.ts";
 import { useStore } from "../store.tsx";
-import { Icon } from "../components/Icons.tsx";
-import type { ActivityEntry } from "../../shared/schema.ts";
+import { PageHead, Section } from "../components/ui.tsx";
+import { COLLECTION_MAP, type ActivityEntry } from "../../shared/schema.ts";
 
-export function ActivityModule({ expanded }: { expanded: boolean }) {
+const SOURCE: Record<string, string> = { web: "App", jarvis: "Jarvis", api: "API", import: "Import", system: "System" };
+const dayKey = (iso: string) => new Date(iso).toLocaleDateString("en-CA");
+const dayLabel = (iso: string) => {
+  const d = new Date(iso);
+  const today = new Date();
+  const y = new Date(Date.now() - 864e5);
+  if (d.toDateString() === today.toDateString()) return "Today";
+  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  return d.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+};
+
+export function ActivityPage() {
   const store = useStore();
   const [items, setItems] = useState<ActivityEntry[]>([]);
-  const [more, setMore] = useState(true);
-  const limit = expanded ? 60 : 8;
+  const [more, setMore] = useState(false);
   const stamp = store.state ? JSON.stringify(store.state.updated) : "";
 
   useEffect(() => {
-    api<ActivityEntry[]>(`/api/activity?limit=${limit}`).then((a) => {
-      setItems(a);
-      setMore(a.length === limit);
-    }).catch(() => {});
-  }, [limit, stamp]);
+    api<ActivityEntry[]>("/api/activity?limit=80")
+      .then((a) => {
+        setItems(a);
+        setMore(a.length === 80);
+      })
+      .catch(() => {});
+  }, [stamp]);
 
   const loadMore = async () => {
-    const next = await api<ActivityEntry[]>(`/api/activity?limit=60&before=${items[items.length - 1].id}`);
+    const next = await api<ActivityEntry[]>(`/api/activity?limit=80&before=${items[items.length - 1].id}`);
     setItems((s) => [...s, ...next]);
-    setMore(next.length === 60);
+    setMore(next.length === 80);
   };
 
   const undo = async (a: ActivityEntry) => {
-    await api(`/api/activity/${a.id}/undo`, { body: {} }).then(() => store.notify(`Undid: ${a.summary}`)).catch((e) => store.notify(e.message, { error: true }));
+    await api(`/api/activity/${a.id}/undo`, { body: {} })
+      .then(() => store.notify(`Undid: ${a.summary}`))
+      .catch((e) => store.notify(e.message, { error: true }));
     await store.refresh();
   };
 
-  if (!items.length) return <div className="empty">Every change, from you, Jarvis or the API, shows up here.</div>;
+  const groups: { key: string; label: string; items: ActivityEntry[] }[] = [];
+  for (const a of items) {
+    const k = dayKey(a.ts);
+    if (groups[groups.length - 1]?.key !== k) groups.push({ key: k, label: dayLabel(a.ts), items: [] });
+    groups[groups.length - 1].items.push(a);
+  }
+
   return (
-    <div>
-      {items.map((a) => (
-        <div key={a.id} className="act">
-          <span className={`src ${a.source}`}>{a.source}</span>
-          <div className="body">
-            <div className={`what ${a.undone_at ? "undone" : ""}`}>{a.summary}</div>
-            <div className="when">
-              {timeAgo(a.ts)}
-              {a.actor && a.actor !== "owner" ? ` · ${a.actor}` : ""}
-              {a.collection ? ` · ${a.collection}` : ""}
-            </div>
+    <>
+      <PageHead title="Activity" />
+      {!items.length && (
+        <Section>
+          <div className="empty-row">Every change, from you, Jarvis or the API, shows up here.</div>
+        </Section>
+      )}
+      {groups.map((g) => (
+        <Section key={g.key} title={g.label}>
+          <div className="rows">
+            {g.items.map((a) => (
+              <div key={a.id} className="row">
+                <div className="row-lead">
+                  <span className={`src-dot src-${a.source}`} title={SOURCE[a.source] ?? a.source} />
+                </div>
+                <div className="row-body">
+                  <div className="row-text">
+                    <div className={`row-title ${a.undone_at ? "undone" : ""}`}>{a.summary}</div>
+                    <div className="row-sub">
+                      {new Date(a.ts).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}
+                      {" · "}
+                      {SOURCE[a.source] ?? a.source}
+                      {a.actor && a.actor !== "owner" ? ` (${a.actor})` : ""}
+                      {a.collection && COLLECTION_MAP[a.collection] ? ` · ${COLLECTION_MAP[a.collection].label}` : ""}
+                      {a.undone_at ? " · Undone" : ""}
+                    </div>
+                  </div>
+                  {!a.undone_at && a.action !== "undo" && (
+                    <div className="row-right">
+                      <button className="text-btn" onClick={() => undo(a)} title="Undo this change and anything made with it">
+                        Undo
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
-          {!a.undone_at && a.action !== "undo" && (
-            <button className="btn sm ghost" onClick={() => undo(a)} title="Undo this change (and anything made with it)">
-              <Icon name="undo" size={14} /> Undo
-            </button>
-          )}
-        </div>
+        </Section>
       ))}
-      {expanded && more && (
-        <button className="btn sm mt" onClick={loadMore}>
-          Load more
+      {more && (
+        <button className="btn" style={{ display: "block", margin: "0 auto" }} onClick={loadMore}>
+          Load More
         </button>
       )}
-    </div>
+    </>
   );
 }

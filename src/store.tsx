@@ -10,7 +10,17 @@ interface Toast {
   error?: boolean;
 }
 
+export interface SheetState {
+  collection: string;
+  record?: RecordItem;
+  initial?: Partial<RecordItem>;
+}
+
 interface StoreValue {
+  sheet: SheetState | null;
+  openRecord: (r: RecordItem) => void;
+  newRecord: (collection: string, initial?: Partial<RecordItem>) => void;
+  closeSheet: () => void;
   state: AppState | null;
   today: string;
   records: Record<string, RecordItem[]>;
@@ -33,6 +43,7 @@ const EMPTY: Record<string, RecordItem[]> = {};
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AppState | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [sheet, setSheet] = useState<SheetState | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
 
   const refresh = useCallback(async () => {
@@ -75,6 +86,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<StoreValue>(() => {
     const records = state?.records ?? EMPTY;
     return {
+      sheet,
+      openRecord: (r) => setSheet({ collection: r.collection, record: r }),
+      newRecord: (collection, initial) => setSheet({ collection, initial }),
+      closeSheet: () => setSheet(null),
       state,
       today: state?.today ?? todayIn(),
       records,
@@ -102,7 +117,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return best;
       },
     };
-  }, [state, refresh, guard, toast, notify]);
+  }, [state, refresh, guard, toast, notify, sheet]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

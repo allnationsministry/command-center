@@ -3,7 +3,7 @@ import { startRegistration } from "@simplewebauthn/browser";
 import { api, timeAgo } from "../api.ts";
 import { useStore } from "../store.tsx";
 import { Icon } from "./Icons.tsx";
-import { SectionLabel } from "./ui.tsx";
+import { PageHead, Row, Section, Segmented } from "./ui.tsx";
 import { COLLECTIONS } from "../../shared/schema.ts";
 
 interface Passkey {
@@ -12,6 +12,12 @@ interface Passkey {
   created_at: string;
   last_used_at: string | null;
 }
+
+const Glyph = ({ name, color }: { name: string; color: string }) => (
+  <span className={`tile sm ${color}`}>
+    <Icon name={name} size={14} stroke={2.2} />
+  </span>
+);
 
 export function Settings({ onLogout }: { onLogout: () => void }) {
   const store = useStore();
@@ -29,7 +35,7 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
       const response = await startRegistration({ optionsJSON: options });
       const name = /iPhone|iPad/.test(navigator.userAgent) ? "iPhone" : /Mac/.test(navigator.userAgent) ? "Mac" : "This device";
       await api("/auth/passkey/register/verify", { body: { response, name } });
-      store.notify("Passkey added. Next time, sign in with Face ID / Touch ID.");
+      store.notify("Passkey added. Next time, sign in with Face ID or Touch ID.");
       load();
     } catch (e) {
       store.notify((e as Error).name === "NotAllowedError" ? "Cancelled." : (e as Error).message, { error: true });
@@ -39,7 +45,7 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
   const doImport = async (f: File) => {
     try {
       const json = JSON.parse(await f.text());
-      if (mode === "replace" && !confirm("Replace mode deletes existing items in every collection included in the file (you can undo from the Activity log). Continue?")) return;
+      if (mode === "replace" && !confirm("Replace deletes existing items in every collection included in the file. You can undo it from Activity. Continue?")) return;
       const r = await api<{ stats: Record<string, { created: number; updated: number; deleted: number }> }>(`/api/import?mode=${mode}`, { body: json });
       const total = Object.values(r.stats).reduce((s, x) => s + x.created + x.updated, 0);
       store.notify(`Imported ${total} items.`);
@@ -51,72 +57,85 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
 
   const origin = location.origin;
   return (
-    <div className="two-col">
-      <div>
-        <SectionLabel>Sign-in</SectionLabel>
-        {keys.map((k) => (
-          <div key={k.id} className="row-main">
-            <Icon name="key" size={16} />
-            <div className="row-text">
-              <div className="row-title">{k.name}</div>
-              <div className="row-sub">Added {timeAgo(k.created_at)} · last used {timeAgo(k.last_used_at)}</div>
+    <>
+      <PageHead title="Settings" />
+      <div className="two-col">
+        <div>
+          <Section title="Passkeys" foot="Passkeys let you sign in with Face ID or Touch ID instead of an email link.">
+            <div className="rows">
+              {keys.map((k) => (
+                <Row
+                  key={k.id}
+                  lead={<Glyph name="key" color="c-gray" />}
+                  title={k.name}
+                  sub={`Added ${timeAgo(k.created_at)} · Last used ${timeAgo(k.last_used_at)}`}
+                  right={
+                    <button className="text-btn danger" onClick={() => confirm(`Remove the passkey “${k.name}”?`) && api(`/auth/passkeys/${encodeURIComponent(k.id)}`, { method: "DELETE" }).then(load)}>
+                      Remove
+                    </button>
+                  }
+                />
+              ))}
             </div>
-            <button className="btn sm ghost danger" onClick={() => confirm("Remove this passkey?") && api(`/auth/passkeys/${encodeURIComponent(k.id)}`, { method: "DELETE" }).then(load)}>
-              Remove
+            <button className="action-row" onClick={addPasskey}>
+              Add Passkey on This Device
             </button>
-          </div>
-        ))}
-        {!keys.length && <div className="empty">No passkeys yet. Add one so you can sign in with Face ID or Touch ID.</div>}
-        <div className="form-actions">
-          <button className="btn primary" onClick={addPasskey}>
-            <Icon name="key" size={15} /> Add passkey on this device
-          </button>
-        </div>
-        <div className="form-actions">
-          <button className="btn" onClick={() => api("/auth/logout", { body: {} }).then(onLogout)}>
-            <Icon name="logout" size={15} /> Sign out
-          </button>
-          <button className="btn ghost danger" onClick={() => confirm("Sign out on every device?") && api("/auth/logout-everywhere", { body: {} }).then(onLogout)}>
-            Sign out everywhere
-          </button>
-        </div>
+          </Section>
 
-        <SectionLabel>Data</SectionLabel>
-        <div className="form-actions">
-          <a className="btn" href="/api/export?activity=1">
-            <Icon name="download" size={15} /> Export all (JSON)
-          </a>
-          <button className="btn" onClick={() => file.current?.click()}>
-            <Icon name="upload" size={15} /> Import JSON
-          </button>
-          <select className="input" style={{ width: "auto", padding: "6px 10px" }} value={mode} onChange={(e) => setMode(e.target.value as "merge" | "replace")}>
-            <option value="merge">merge</option>
-            <option value="replace">replace</option>
-          </select>
-          <input ref={file} type="file" accept="application/json,.json" hidden onChange={(e) => e.target.files?.[0] && doImport(e.target.files[0])} />
+          <Section title="Data" foot={`Dates follow the server time zone (${store.state?.timezone ?? "—"}). Replace deletes existing items in the collections the file includes.`}>
+            <a className="action-row" href="/api/export?activity=1">
+              Export All Data (JSON)
+            </a>
+            <div className="field-row">
+              <span className="label">Import mode</span>
+              <span className="ctrl">
+                <Segmented id="import-mode" value={mode} onChange={setMode} options={[{ value: "merge", label: "Merge" }, { value: "replace", label: "Replace" }]} />
+              </span>
+            </div>
+            <button className="action-row" onClick={() => file.current?.click()}>
+              Import JSON…
+            </button>
+            <input ref={file} type="file" accept="application/json,.json" hidden onChange={(e) => e.target.files?.[0] && doImport(e.target.files[0])} />
+          </Section>
+
+          <Section>
+            <button className="danger-row" onClick={() => api("/auth/logout", { body: {} }).then(onLogout)}>
+              Sign Out
+            </button>
+            <button className="danger-row" onClick={() => confirm("Sign out on every device?") && api("/auth/logout-everywhere", { body: {} }).then(onLogout)}>
+              Sign Out of All Devices
+            </button>
+          </Section>
         </div>
-        <p className="faint" style={{ fontSize: 12.5 }}>Times use the server time zone: {store.state?.timezone}.</p>
+        <div>
+          <Section
+            title="Assistant API"
+            foot={
+              <>
+                Give your assistant this address and the API_TOKEN server secret. Send it as <code>Authorization: Bearer …</code>, and add <code>X-Actor: name</code> to label changes in Activity.
+              </>
+            }
+          >
+            <Row title="Base URL" right={<span className="value">{origin}</span>} />
+            <div className="code-block">{`GET    /api/summary          morning brief (?format=text)
+GET    /api/state            everything
+GET    /api/<collection>
+POST   /api/<collection>
+GET    /api/<collection>/<id>  with history
+PATCH  /api/<collection>/<id>
+DELETE /api/<collection>/<id>
+POST   /api/<collection>/<id>/complete
+POST   /api/jarvis           {text}
+POST   /api/import           (?mode=replace)
+GET    /api/export
+GET    /api/activity
+POST   /api/activity/<id>/undo`}</div>
+          </Section>
+          <Section title="Collections" foot="Each is available at /api/<name>.">
+            <div className="code-block">{COLLECTIONS.map((c) => c.key).join("  ")}</div>
+          </Section>
+        </div>
       </div>
-      <div>
-        <SectionLabel>AI assistant API</SectionLabel>
-        <p className="muted" style={{ fontSize: 13.5, marginTop: 0 }}>
-          Give your outside assistant the base URL and the <code>API_TOKEN</code> server secret. Requests use <code>Authorization: Bearer &lt;token&gt;</code>; add <code>X-Actor: name</code> to label changes in the activity log.
-        </p>
-        <div className="code">{`GET    ${origin}/api/summary          (morning brief; ?format=text)
-GET    ${origin}/api/state            (everything)
-GET    ${origin}/api/<collection>
-POST   ${origin}/api/<collection>
-GET    ${origin}/api/<collection>/<id> (with history)
-PATCH  ${origin}/api/<collection>/<id>
-DELETE ${origin}/api/<collection>/<id>
-POST   ${origin}/api/<collection>/<id>/complete  {amount?, mileage?, date?}
-POST   ${origin}/api/jarvis           {text}
-POST   ${origin}/api/import           {collections:{...}}  (?mode=replace)
-GET    ${origin}/api/export
-GET    ${origin}/api/activity         POST /api/activity/<id>/undo
-GET    ${origin}/api/schema`}</div>
-        <p className="faint" style={{ fontSize: 12.5 }}>Collections: {COLLECTIONS.map((c) => c.key).join(", ")}</p>
-      </div>
-    </div>
+    </>
   );
 }

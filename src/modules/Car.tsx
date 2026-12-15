@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useStore } from "../store.tsx";
-import { AddForm, DueChip, ItemRow, List, SectionLabel } from "../components/ui.tsx";
+import { Due, ItemRow, List, Metric, PageHead, Section, Sub } from "../components/ui.tsx";
+import { Icon } from "../components/Icons.tsx";
 import { money, toNum } from "../../shared/logic.ts";
-import { friendlyDate, todayIn } from "../../shared/dates.ts";
+import { friendlyDate } from "../../shared/dates.ts";
 import type { RecordItem } from "../../shared/schema.ts";
 
 const STANDARD = [
@@ -11,130 +12,132 @@ const STANDARD = [
   { title: "Tires", kind: "tires", interval_miles: 50000, interval_months: 60 },
   { title: "Engine air filter", kind: "air_filter", interval_miles: 15000, interval_months: 12 },
   { title: "Cabin air filter", kind: "cabin_filter", interval_miles: 15000, interval_months: 12 },
-  { title: "Brakes inspection", kind: "brakes", interval_miles: 20000, interval_months: 12 },
+  { title: "Brake inspection", kind: "brakes", interval_miles: 20000, interval_months: 12 },
   { title: "Battery", kind: "battery", interval_months: 48 },
   { title: "Wiper blades", kind: "wipers", interval_months: 12 },
 ];
 
-function MileageEditor({ v }: { v: RecordItem }) {
+function milesLeft(m: RecordItem, v?: RecordItem) {
+  return m.due_mileage && v?.mileage ? toNum(m.due_mileage) - toNum(v.mileage) : null;
+}
+
+function sortItems(items: RecordItem[], v: RecordItem) {
+  const score = (m: RecordItem) => {
+    const byDate = m.due_date ? Date.parse(m.due_date) : Infinity;
+    const left = milesLeft(m, v);
+    const byMiles = left !== null ? Date.now() + left * 3.6e6 : Infinity; // ~1000 mi/month
+    return Math.min(byDate, byMiles);
+  };
+  return [...items].sort((a, b) => score(a) - score(b));
+}
+
+function ServiceRow({ m, v, today }: { m: RecordItem; v: RecordItem; today: string }) {
+  const left = milesLeft(m, v);
+  return (
+    <ItemRow
+      item={m}
+      checked={false}
+      sub={<Sub parts={[left !== null ? <span className={left < 0 ? "overdue" : undefined}>{left < 0 ? `${Math.abs(left).toLocaleString()} mi over` : `${left.toLocaleString()} mi`}</span> : null, m.due_date ? <Due date={m.due_date} today={today} /> : null]} />}
+    />
+  );
+}
+
+export function CarWidget() {
+  const { records, today } = useStore();
+  const v = (records.vehicles ?? []).find((x) => !x.done);
+  if (!v) return <div className="empty-row">Add a vehicle to track service</div>;
+  const items = sortItems((records.maintenance ?? []).filter((m) => m.vehicle_id === v.id && !m.done), v);
+  return (
+    <>
+      <div className="metrics">
+        <Metric k={v.title} v={v.mileage ? toNum(v.mileage).toLocaleString() : "—"} unit="mi" s={[v.year, v.make, v.model].filter(Boolean).join(" ")} />
+      </div>
+      <Section title="Next service">
+        <List items={items} limit={3} empty="No schedule yet" render={(m) => <ServiceRow m={m} v={v} today={today} />} />
+      </Section>
+    </>
+  );
+}
+
+function MileageRow({ v }: { v: RecordItem }) {
   const store = useStore();
   const [val, setVal] = useState("");
   return (
     <form
-      className="row-flex"
+      className="field-row"
       onSubmit={async (e) => {
         e.preventDefault();
         if (!val) return;
         await store.update("vehicles", v.id, { mileage: Number(val) }).catch(() => {});
+        store.notify(`Mileage updated to ${Number(val).toLocaleString()}`);
         setVal("");
       }}
     >
-      <input className="input" style={{ width: 140, padding: "6px 10px" }} inputMode="numeric" placeholder="New mileage" value={val} onChange={(e) => setVal(e.target.value.replace(/[^\d]/g, ""))} />
-      <button className="btn sm" disabled={!val}>Update</button>
+      <span className="label">Update mileage</span>
+      <span className="ctrl">
+        <input className="row-input" inputMode="numeric" placeholder={v.mileage ? toNum(v.mileage).toLocaleString() : "Odometer"} value={val} onChange={(e) => setVal(e.target.value.replace(/[^\d]/g, ""))} />
+      </span>
+      {val && <button className="text-btn bold" style={{ fontSize: 15 }}>Save</button>}
     </form>
   );
 }
 
-function dueText(m: RecordItem, v?: RecordItem) {
-  const parts: string[] = [];
-  if (m.due_mileage) {
-    const left = toNum(m.due_mileage) - toNum(v?.mileage);
-    parts.push(left < 0 ? `${Math.abs(left).toLocaleString()} mi overdue` : `in ${left.toLocaleString()} mi`);
-  }
-  if (m.last_date) parts.push(`last ${friendlyDate(String(m.last_date), todayIn())}`);
-  return parts.join(" · ");
-}
-
-export function CarModule({ expanded }: { expanded: boolean }) {
+export function CarPage() {
   const store = useStore();
   const { records, today } = store;
-  const vehicles = (records.vehicles ?? []).filter((v) => !v.done);
+  const vehicles = (records.vehicles ?? []).filter((x) => !x.done);
   const log = [...(records.service_log ?? [])].reverse();
-
-  if (!vehicles.length)
-    return (
-      <div>
-        <div className="empty">Add a vehicle to track mileage and service.</div>
-        <AddForm collection="vehicles" label="Add vehicle" hide={["mileage_date"]} />
-      </div>
-    );
-
   return (
-    <div>
+    <>
+      <PageHead title="Car" collections={["vehicles", "maintenance", "service_log"]} actions={<button className="circle-btn" aria-label="Add vehicle" onClick={() => store.newRecord("vehicles")}><Icon name="plus" size={18} stroke={2.4} /></button>} />
+      {vehicles.length === 0 && (
+        <Section foot="Track mileage, service history and what's due next.">
+          <button className="action-row" onClick={() => store.newRecord("vehicles")}>Add Vehicle</button>
+        </Section>
+      )}
       {vehicles.map((v) => {
-        const items = (records.maintenance ?? []).filter((m) => m.vehicle_id === v.id && !m.done);
-        const sorted = [...items].sort((a, b) => {
-          const sa = Math.min(a.due_date ? Date.parse(a.due_date) : Infinity, a.due_mileage ? Date.now() + (toNum(a.due_mileage) - toNum(v.mileage)) * 3.6e6 : Infinity);
-          const sb = Math.min(b.due_date ? Date.parse(b.due_date) : Infinity, b.due_mileage ? Date.now() + (toNum(b.due_mileage) - toNum(v.mileage)) * 3.6e6 : Infinity);
-          return sa - sb;
-        });
-        const shown = expanded ? sorted : sorted.slice(0, 4);
+        const items = sortItems((records.maintenance ?? []).filter((m) => m.vehicle_id === v.id && !m.done), v);
         return (
-          <div key={v.id} style={{ marginBottom: 10 }}>
-            <div className="stats">
-              <div className="stat" style={{ gridColumn: "span 2" }}>
-                <div className="k">{[v.year, v.make, v.model].filter(Boolean).join(" ") || "Vehicle"}</div>
-                <div className="v">{v.title}</div>
+          <div key={v.id}>
+            <div className="metrics">
+              <Metric k={[v.year, v.make, v.model].filter(Boolean).join(" ") || "Vehicle"} v={v.title} />
+              <Metric k="Mileage" v={v.mileage ? toNum(v.mileage).toLocaleString() : "—"} unit="mi" s={v.mileage_date ? `As of ${friendlyDate(String(v.mileage_date), today)}` : ""} />
+              <Metric k="Due soon" v={items.filter((m) => { const l = milesLeft(m, v); return (l !== null && l <= 500) || (m.due_date && m.due_date <= today); }).length} s="items" />
+            </div>
+            <div className="two-col">
+              <div>
+                <Section title="Maintenance" count={items.length} foot="Checking an item logs the service at the current mileage and schedules the next one.">
+                  <MileageRow v={v} />
+                  <List items={items} empty="No schedule yet" render={(m) => <ServiceRow m={m} v={v} today={today} />} />
+                  <button className="action-row" onClick={() => store.newRecord("maintenance", { vehicle_id: v.id, last_mileage: v.mileage as number, last_date: today })}>Add Service Item</button>
+                  {items.length === 0 && (
+                    <button
+                      className="action-row"
+                      onClick={async () => {
+                        for (const s of STANDARD) await store.create("maintenance", { ...s, vehicle_id: v.id, last_date: today, last_mileage: v.mileage ?? null });
+                        store.notify("Added a standard schedule. Adjust dates to your last service.");
+                      }}
+                    >
+                      Add Standard Schedule
+                    </button>
+                  )}
+                </Section>
               </div>
-              <div className="stat">
-                <div className="k">Mileage</div>
-                <div className="v">{v.mileage ? toNum(v.mileage).toLocaleString() : "—"}</div>
-                <div className="s">{v.mileage_date ? `as of ${friendlyDate(String(v.mileage_date), today)}` : ""}</div>
+              <div>
+                <Section title="Service History" count={log.filter((s) => s.vehicle_id === v.id).length}>
+                  <List
+                    items={log.filter((s) => s.vehicle_id === v.id)}
+                    limit={12}
+                    empty="No services logged"
+                    render={(s) => <ItemRow item={s} sub={<Sub parts={[friendlyDate(s.due_date, today), s.mileage ? `${toNum(s.mileage).toLocaleString()} mi` : null, s.shop as string]} />} right={s.cost ? <span className="value">{money(s.cost)}</span> : null} />}
+                  />
+                  <button className="action-row" onClick={() => store.newRecord("service_log", { due_date: today, vehicle_id: v.id, mileage: v.mileage as number })}>Log Past Service</button>
+                </Section>
               </div>
             </div>
-            {expanded && <MileageEditor v={v} />}
-            <SectionLabel count={items.length}>Next due</SectionLabel>
-            <List
-              items={shown}
-              empty="No maintenance schedule yet."
-              render={(m) => {
-                const left = m.due_mileage ? toNum(m.due_mileage) - toNum(v.mileage) : null;
-                return (
-                  <ItemRow
-                    item={m}
-                    checked={false}
-                    sub={dueText(m, v)}
-                    right={
-                      <>
-                        {left !== null && left <= 500 && <span className={`chip ${left < 0 ? "red" : "orange"}`}>{left < 0 ? "over miles" : `${left} mi`}</span>}
-                        <DueChip date={m.due_date} today={today} />
-                      </>
-                    }
-                  />
-                );
-              }}
-            />
-            {expanded && (
-              <div className="row-flex mt">
-                <AddForm collection="maintenance" initial={{ vehicle_id: v.id, last_mileage: v.mileage as number }} label="Add service item" />
-                {items.length === 0 && (
-                  <button
-                    className="btn sm mt"
-                    onClick={async () => {
-                      for (const s of STANDARD) await store.create("maintenance", { ...s, vehicle_id: v.id, last_date: today, last_mileage: v.mileage ?? null });
-                      store.notify("Added a standard maintenance schedule — adjust the dates to your last service.");
-                    }}
-                  >
-                    Add standard schedule
-                  </button>
-                )}
-              </div>
-            )}
           </div>
         );
       })}
-      {expanded && (
-        <>
-          <AddForm collection="vehicles" label="Add another vehicle" hide={["mileage_date"]} />
-          <SectionLabel count={log.length}>Service log</SectionLabel>
-          <List
-            items={log.slice(0, 50)}
-            empty="Checking off a service item logs it here."
-            render={(s) => <ItemRow item={s} sub={[s.due_date, s.mileage ? `${toNum(s.mileage).toLocaleString()} mi` : null, s.shop].filter(Boolean).join(" · ")} right={s.cost ? <span className="amount">{money(s.cost)}</span> : null} />}
-          />
-          <AddForm collection="service_log" initial={{ due_date: today, vehicle_id: vehicles[0]?.id }} label="Log past service" />
-        </>
-      )}
-    </div>
+    </>
   );
 }

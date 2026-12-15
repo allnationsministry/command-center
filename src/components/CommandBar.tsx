@@ -97,55 +97,42 @@ export function CommandBar() {
   };
 
   const t = store.toast;
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   return (
     <div className="jarvis-wrap">
       <AnimatePresence>
         {t && (
-          <motion.div
-            key={t.id}
-            className={`jarvis-reply ${t.error ? "error" : ""}`}
-            initial={{ opacity: 0, y: 16, scale: 0.97 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 10, scale: 0.98 }}
-            transition={spring}
-            role="status"
-          >
-            <span className="tag">{t.error ? "Error" : "Jarvis"}</span>
+          <motion.div key={t.id} className="banner" initial={{ opacity: 0, y: 12, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 8, scale: 0.98 }} transition={spring} role="status">
+            <span className={`banner-icon ${t.error ? "err" : ""}`}>
+              <Icon name={t.error ? "close" : "check"} size={12} stroke={3} />
+            </span>
             <span className="msg">{t.text}</span>
             {t.undo && (
-              <button className="btn sm" onClick={() => { const u = t.undo!; store.dismissToast(); u().catch(() => {}); }}>
-                <Icon name="undo" size={13} /> Undo
+              <button className="text-btn bold" onClick={() => { const u = t.undo!; store.dismissToast(); u().catch(() => {}); }}>
+                Undo
               </button>
             )}
-            <button className="icon-btn sm" style={{ width: 24, height: 24, border: "none" }} onClick={store.dismissToast} aria-label="Dismiss">
-              <Icon name="close" size={12} />
+            <button className="banner-x" onClick={store.dismissToast} aria-label="Dismiss">
+              <Icon name="close" size={11} stroke={2.6} />
             </button>
           </motion.div>
         )}
       </AnimatePresence>
-      <form
-        className="jarvis"
-        onSubmit={(e) => {
-          e.preventDefault();
-          send();
-        }}
-      >
-        <span className={`mini-reactor ${busy ? "busy" : ""}`} />
-        <input
-          ref={input}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder={listening ? "Listening…" : `Ask Jarvis — “${HINTS[hint]}”`}
-          aria-label="Command"
-          enterKeyHint="send"
-          autoComplete="off"
-        />
-        <button type="button" className={`mic ${listening ? "on" : ""}`} onClick={toggleMic} aria-label={listening ? "Stop listening" : "Voice command"}>
-          <Icon name="mic" size={17} />
-        </button>
-        <button className="send" disabled={!text.trim() || busy} aria-label="Send">
-          <Icon name="send" size={17} stroke={2.4} />
-        </button>
+      <form className="jarvis" onSubmit={(e) => { e.preventDefault(); send(); }}>
+        <span className={`glyph ${busy ? "busy" : ""}`}>
+          <Icon name="sparkles" size={18} />
+        </span>
+        <input ref={input} value={text} onChange={(e) => setText(e.target.value)} placeholder={listening ? "Listening…" : `Ask Jarvis: “${HINTS[hint]}”`} aria-label="Command" enterKeyHint="send" autoComplete="off" />
+        {!text && <kbd className="desktop-only">{mac ? "⌘K" : "Ctrl K"}</kbd>}
+        {text.trim() ? (
+          <button className="send" disabled={busy} aria-label="Send">
+            <Icon name="send" size={16} stroke={2.4} />
+          </button>
+        ) : (
+          <button type="button" className={`mic ${listening ? "on" : ""}`} onClick={toggleMic} aria-label={listening ? "Stop listening" : "Voice command"}>
+            <Icon name="mic" size={18} />
+          </button>
+        )}
       </form>
     </div>
   );
