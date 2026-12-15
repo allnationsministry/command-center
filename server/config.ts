@@ -11,6 +11,9 @@ export const config = {
   apiToken: "",
   anthropicKey: "",
   anthropicModel: "claude-opus-5-5",
+  xaiKey: "",
+  xaiModel: "grok-4.7",
+  jarvisInstructions: "",
   timezone: "UTC",
   resendKey: "",
   mailFrom: "Command Center <onboarding@resend.dev>",
@@ -28,6 +31,9 @@ export function initConfig(env: EnvVars) {
     apiToken: s("API_TOKEN"),
     anthropicKey: s("ANTHROPIC_API_KEY"),
     anthropicModel: s("ANTHROPIC_MODEL") || "claude-opus-5-5",
+    xaiKey: s("XAI_API_KEY"),
+    xaiModel: s("XAI_MODEL") || "grok-4.7",
+    jarvisInstructions: s("JARVIS_INSTRUCTIONS"),
     timezone: s("APP_TIMEZONE") || "UTC",
     resendKey: s("RESEND_API_KEY"),
     mailFrom: s("MAIL_FROM") || "Command Center <onboarding@resend.dev>",
@@ -39,7 +45,7 @@ export function checkConfig(): string[] {
   const warn: string[] = [];
   if (!config.ownerEmail) warn.push("OWNER_EMAIL is not set: nobody can sign in.");
   if (!apiTokenEnabled()) warn.push("API_TOKEN is missing or weak (use 32+ random chars): bearer-token API access is disabled.");
-  if (!config.anthropicKey) warn.push("ANTHROPIC_API_KEY not set: Jarvis uses the simple built-in parser.");
+  if (!config.xaiKey && !config.anthropicKey) warn.push("Neither XAI_API_KEY nor ANTHROPIC_API_KEY is set: Jarvis uses the simple built-in parser.");
   return warn;
 }
 

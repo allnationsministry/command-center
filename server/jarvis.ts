@@ -1,5 +1,5 @@
-// "Jarvis": natural-language command bar. Uses Claude with tools that act on the store;
-// falls back to a small rule-based parser when no API key is configured.
+// "Jarvis": natural-language command bar. Uses Grok (xAI) or Claude with tools that act on the
+// store, whichever key is configured (Grok first); falls back to a small rule-based parser.
 
 import Anthropic from "@anthropic-ai/sdk";
 import { config } from "./config.ts";
@@ -12,7 +12,7 @@ export interface JarvisResult {
   reply: string;
   batch_id: string | null;
   changes: { action: string; collection: string; id: string; title: string }[];
-  engine: "llm" | "rules";
+  engine: "grok" | "claude" | "rules";
 }
 
 const LOG_COLLECTIONS = new Set(["weigh_ins", "fitness_tests", "service_log"]);
@@ -39,7 +39,13 @@ Rules:
 - If a command is ambiguous between several records, pick the clearly best match; if none fits, say so instead of guessing.
 - Never delete unless the user explicitly asks to delete/remove.`;
 
-const tools: Anthropic.Tool[] = [
+interface ToolDef {
+  name: string;
+  description: string;
+  input_schema: { type: "object"; properties: Record<string, unknown>; required?: string[]; additionalProperties: boolean };
+}
+
+const tools: ToolDef[] = [
   {
     name: "list_records",
     description: "List records in a collection (open items by default).",
@@ -143,21 +149,24 @@ function snapshot(store: Store): string {
   return lines.join("\n") || "(no data yet)";
 }
 
-async function runLlm(store: Store, text: string, ctx: Ctx): Promise<JarvisResult> {
-  const client = new Anthropic({ apiKey: config.anthropicKey });
+function systemPrompt() {
+  const persona = config.jarvisInstructions.trim();
+  return persona
+    ? `${SYSTEM}\n\nPersonality and style the owner chose for you (follow it for tone; the rules above still apply):\n${persona.slice(0, 4000)}`
+    : SYSTEM;
+}
+
+function userTurn(store: Store, text: string) {
+  const today = store.today();
+  const dayName = new Date(today + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
+  return `Today is ${dayName} ${today} (${config.timezone}).\n\nCurrent data snapshot:\n${snapshot(store)}\n\nCommand: ${text}`;
+}
+
+/** Runs tool calls against the store and records what changed, as one undoable batch. */
+function makeExecutor(store: Store, ctx: Ctx) {
   const batchId = newBatch();
   const c: Ctx = { ...ctx, batchId };
   const changes: JarvisResult["changes"] = [];
-  const today = store.today();
-  const dayName = new Date(today + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
-
-  const messages: Anthropic.Beta.BetaMessageParam[] = [
-    {
-      role: "user",
-      content: `Today is ${dayName} ${today} (${config.timezone}).\n\nCurrent data snapshot:\n${snapshot(store)}\n\nCommand: ${text}`,
-    },
-  ];
-
   const exec = (name: string, input: Record<string, unknown>): unknown => {
     const col = String(input.collection ?? "");
     switch (name) {
@@ -188,19 +197,95 @@ async function runLlm(store: Store, text: string, ctx: Ctx): Promise<JarvisResul
         return { deleted: r.id };
       }
       case "get_summary":
-        return buildSummary(store.all(), today).brief;
+        return buildSummary(store.all(), store.today()).brief;
       default:
         throw new Error(`Unknown tool ${name}`);
     }
   };
+  /** Runs a call and returns the JSON (or error text) to hand back to the model. */
+  const run = (name: string, input: unknown): { output: string; error: boolean } => {
+    try {
+      return { output: JSON.stringify(exec(name, (input ?? {}) as Record<string, unknown>)), error: false };
+    } catch (e) {
+      return { output: `Error: ${(e as Error).message}`, error: true };
+    }
+  };
+  return { run, changes, batchId };
+}
+
+const finish = (reply: string, x: ReturnType<typeof makeExecutor>, engine: JarvisResult["engine"]): JarvisResult => ({
+  reply: reply || (x.changes.length ? "Done." : "I didn't catch that."),
+  batch_id: x.changes.length ? x.batchId : null,
+  changes: x.changes,
+  engine,
+});
+
+// ── Grok (xAI Responses API) ─────────────────────────────────────────────────
+interface GrokItem {
+  type: string;
+  call_id?: string;
+  name?: string;
+  arguments?: string;
+  content?: { type: string; text?: string }[];
+}
+
+async function runGrok(store: Store, text: string, ctx: Ctx): Promise<JarvisResult> {
+  const x = makeExecutor(store, ctx);
+  const grokTools = tools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.input_schema }));
+  let body: Record<string, unknown> = {
+    model: config.xaiModel,
+    input: [
+      { role: "system", content: systemPrompt() },
+      { role: "user", content: userTurn(store, text) },
+    ],
+    tools: grokTools,
+  };
+  let reply = "";
+  for (let turn = 0; turn < 8; turn++) {
+    const r = await fetch("https://api.x.ai/v1/responses", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${config.xaiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error(`xAI ${r.status}: ${(await r.text()).slice(0, 300)}`);
+    const res = (await r.json()) as { id: string; output?: GrokItem[] };
+    const output = res.output ?? [];
+    const said = output
+      .filter((i) => i.type === "message")
+      .flatMap((i) => i.content ?? [])
+      .map((c) => c.text ?? "")
+      .join(" ")
+      .trim();
+    if (said) reply = said;
+    const calls = output.filter((i) => i.type === "function_call");
+    if (!calls.length) break;
+    const results = calls.map((call) => {
+      let args: unknown = {};
+      try {
+        args = JSON.parse(call.arguments || "{}");
+      } catch {
+        return { type: "function_call_output", call_id: call.call_id, output: "Error: arguments were not valid JSON" };
+      }
+      return { type: "function_call_output", call_id: call.call_id, output: x.run(call.name ?? "", args).output };
+    });
+    body = { model: config.xaiModel, previous_response_id: res.id, input: results, tools: grokTools };
+  }
+  return finish(reply, x, "grok");
+}
+
+// ── Claude ───────────────────────────────────────────────────────────────────
+async function runClaude(store: Store, text: string, ctx: Ctx): Promise<JarvisResult> {
+  const client = new Anthropic({ apiKey: config.anthropicKey });
+  const x = makeExecutor(store, ctx);
+  const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: userTurn(store, text) }];
 
   let reply = "";
   for (let turn = 0; turn < 8; turn++) {
     const response = await client.beta.messages.create({
       model: config.anthropicModel,
       max_tokens: 4096,
-      system: [{ type: "text", text: SYSTEM, cache_control: { type: "ephemeral" } }],
-      tools,
+      system: [{ type: "text", text: systemPrompt(), cache_control: { type: "ephemeral" } }],
+      tools: tools as Anthropic.Beta.BetaTool[],
       messages,
       output_config: { effort: "low" },
       betas: ["server-side-fallback-2026-07-01"],
@@ -222,17 +307,13 @@ async function runLlm(store: Store, text: string, ctx: Ctx): Promise<JarvisResul
     if (response.stop_reason !== "tool_use" || !toolUses.length) break;
 
     const results: Anthropic.Beta.BetaToolResultBlockParam[] = toolUses.map((tu) => {
-      try {
-        const out = exec(tu.name, (tu.input ?? {}) as Record<string, unknown>);
-        return { type: "tool_result", tool_use_id: tu.id, content: JSON.stringify(out) };
-      } catch (e) {
-        return { type: "tool_result", tool_use_id: tu.id, content: `Error: ${(e as Error).message}`, is_error: true };
-      }
+      const out = x.run(tu.name, tu.input);
+      return { type: "tool_result", tool_use_id: tu.id, content: out.output, ...(out.error ? { is_error: true } : {}) };
     });
     messages.push({ role: "user", content: results });
   }
 
-  return { reply: reply || (changes.length ? "Done." : "I didn't catch that."), batch_id: changes.length ? batchId : null, changes, engine: "llm" };
+  return finish(reply, x, "claude");
 }
 
 // ── rule-based fallback ──────────────────────────────────────────────────────
@@ -385,7 +466,7 @@ function runRules(store: Store, raw: string, ctx: Ctx): JarvisResult {
   }
 
   return res(
-    config.anthropicKey
+    config.xaiKey || config.anthropicKey
       ? "I didn't catch that."
       : `Try "paid Xfinity", "cleaned bathroom", "add oil change Feb 1", "weighed 182" or "what's due this week". Add an LLM key for free-form commands.`,
   );
@@ -394,17 +475,16 @@ function runRules(store: Store, raw: string, ctx: Ctx): JarvisResult {
 export async function runJarvis(store: Store, text: string, ctx: Ctx): Promise<JarvisResult> {
   const input = String(text ?? "").trim().slice(0, 1000);
   if (!input) throw new HttpError(400, "Say something");
-  if (config.anthropicKey) {
-    try {
-      return await runLlm(store, input, ctx);
-    } catch (e) {
-      if (e instanceof HttpError) throw e;
-      console.error("[jarvis] LLM failed, using rules:", e instanceof Anthropic.APIError ? `${e.status} ${e.message}` : e);
-      const r = runRules(store, input, ctx);
-      return { ...r, reply: r.changes.length ? r.reply : `${r.reply} (AI unavailable right now)` };
-    }
+  const engine = config.xaiKey ? runGrok : config.anthropicKey ? runClaude : null;
+  if (!engine) return runRules(store, input, ctx);
+  try {
+    return await engine(store, input, ctx);
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    console.error("[jarvis] AI failed, using rules:", e instanceof Anthropic.APIError ? `${e.status} ${e.message}` : e);
+    const r = runRules(store, input, ctx);
+    return { ...r, reply: r.changes.length ? r.reply : `${r.reply} (AI unavailable right now)` };
   }
-  return runRules(store, input, ctx);
 }
 
 export const _test = { runRules, score };

@@ -27,7 +27,7 @@ The custom domain is set in `wrangler.jsonc` (`routes` and `APP_URL`). The domai
 **Option 1: from the dashboard (no local tools).**
 1. Workers & Pages → **Create** → **Import a repository** → pick this repo and branch.
 2. Build command `npm run build`, deploy command `npx wrangler deploy`. Save and deploy.
-3. Worker → **Settings → Variables and Secrets**, add these as **Secret**: `OWNER_EMAIL`, `API_TOKEN`, and optionally `ANTHROPIC_API_KEY`, `RESEND_API_KEY`, `MAIL_FROM`. Redeploy once after adding them.
+3. Worker → **Settings → Variables and Secrets**, add these as **Secret**: `OWNER_EMAIL`, `API_TOKEN`, and optionally `XAI_API_KEY` (or `ANTHROPIC_API_KEY`), `JARVIS_INSTRUCTIONS`, `RESEND_API_KEY`, `MAIL_FROM`. Redeploy once after adding them.
 
 **Option 2: from a terminal.**
 ```bash
@@ -59,12 +59,14 @@ The magic link is printed in the terminal. `API_TOKEN=... npm run demo-seed` fil
 | `APP_TIMEZONE` | var (`wrangler.jsonc`) | IANA zone for "today", recurrences and the morning brief. |
 | `OWNER_EMAIL` | secret | The only address allowed to sign in. |
 | `API_TOKEN` | secret | Bearer token for the REST API (32+ random chars: `openssl rand -hex 32`). |
-| `ANTHROPIC_API_KEY` | secret | Enables free-form Jarvis commands. Optional var `ANTHROPIC_MODEL` (default `claude-opus-5-5`). |
+| `XAI_API_KEY` | secret | Makes Jarvis use **Grok** (xAI) for free-form commands. Optional `XAI_MODEL` (default `grok-4.7`). Used first if set. |
+| `ANTHROPIC_API_KEY` | secret | Makes Jarvis use **Claude** instead (when no xAI key is set). Optional `ANTHROPIC_MODEL` (default `claude-opus-5-5`). |
+| `JARVIS_INSTRUCTIONS` | secret | Optional personality/style for Jarvis, e.g. your Grok bot's custom instructions. |
 | `RESEND_API_KEY`, `MAIL_FROM` | secret | Email delivery for magic links (optional). |
 
 ## Jarvis
 
-Commands like `paid Xfinity`, `paid credit card 200`, `cleaned bathroom`, `what's due this week`, `add oil change Feb 1`, `weighed 182.4`, `mileage 48900`, `swing shift Friday`, `brief`. With `ANTHROPIC_API_KEY` set, Claude turns the command into tool calls against your data (manual tool-use loop, low effort, server-side refusal fallback) and confirms in one line. Without it, a rule-based parser handles the common patterns. Every Jarvis command is one undoable batch. Voice uses the browser's speech recognition (Safari on iOS supports it).
+Commands like `paid Xfinity`, `paid credit card 200`, `cleaned bathroom`, `what's due this week`, `add oil change Feb 1`, `weighed 182.4`, `mileage 48900`, `swing shift Friday`, `brief`. With `XAI_API_KEY` set, Grok (via xAI's Responses API) turns the command into tool calls against your data and confirms in one line; with only `ANTHROPIC_API_KEY`, Claude does (manual tool-use loop, low effort, server-side refusal fallback). `JARVIS_INSTRUCTIONS` adds your own personality. If the AI call fails, the rule parser takes over. Without it, a rule-based parser handles the common patterns. Every Jarvis command is one undoable batch. Voice uses the browser's speech recognition (Safari on iOS supports it).
 
 ## REST API
 

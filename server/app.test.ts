@@ -71,3 +71,42 @@ test("magic link sign-in sets a session; cross-origin browser writes are blocked
   const reused = await app.request(link);
   assert.equal(reused.headers.get("location"), "/?login=expired");
 });
+
+test("Jarvis uses Grok (xAI Responses API) with tools when XAI_API_KEY is set", async () => {
+  initConfig({ APP_URL: U, API_TOKEN: TOKEN, OWNER_EMAIL: "owner@example.test", APP_TIMEZONE: "America/Los_Angeles", XAI_API_KEY: "xai-test", JARVIS_INSTRUCTIONS: "Talk like a calm British butler." });
+  const { app } = createApp(openNodeDb());
+  const bill = await (await app.request(`${U}/api/bills`, { method: "POST", headers: bearer, body: JSON.stringify({ title: "Xfinity", amount: 80, due_date: "2027-01-05" }) })).json();
+  const sent: any[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://api.x.ai/v1/responses");
+    assert.equal((init.headers as Record<string, string>).Authorization, "Bearer xai-test");
+    const body = JSON.parse(String(init.body));
+    sent.push(body);
+    const out =
+      sent.length === 1
+        ? { id: "resp_1", output: [{ type: "function_call", call_id: "call_1", name: "complete_record", arguments: JSON.stringify({ collection: "bills", id: bill.id }) }] }
+        : { id: "resp_2", output: [{ type: "message", content: [{ type: "output_text", text: "Xfinity is paid, sir." }] }] };
+    return new Response(JSON.stringify(out), { status: 200, headers: { "Content-Type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    const r = await (await app.request(`${U}/api/jarvis`, { method: "POST", headers: bearer, body: JSON.stringify({ text: "paid xfinity" }) })).json();
+    assert.equal(r.engine, "grok");
+    assert.equal(r.reply, "Xfinity is paid, sir.");
+    assert.equal(r.changes[0].action, "complete");
+    assert.ok(r.batch_id);
+  } finally {
+    globalThis.fetch = realFetch;
+    initConfig({ APP_URL: U, API_TOKEN: TOKEN, OWNER_EMAIL: "owner@example.test", APP_TIMEZONE: "America/Los_Angeles" });
+  }
+  assert.equal(sent[0].model, "grok-4.7");
+  assert.equal(sent[0].input[0].role, "system");
+  assert.match(sent[0].input[0].content, /British butler/);
+  assert.equal(sent[0].tools[0].type, "function");
+  assert.ok(sent[0].tools.every((t: any) => t.name && t.parameters));
+  assert.equal(sent[1].previous_response_id, "resp_1");
+  assert.equal(sent[1].input[0].type, "function_call_output");
+  assert.equal(sent[1].input[0].call_id, "call_1");
+  const after = await (await app.request(`${U}/api/bills/${bill.id}`, { headers: bearer })).json();
+  assert.equal(after.due_date, "2027-02-05");
+});

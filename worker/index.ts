@@ -16,6 +16,9 @@ export interface Env {
   API_TOKEN?: string;
   ANTHROPIC_API_KEY?: string;
   ANTHROPIC_MODEL?: string;
+  XAI_API_KEY?: string;
+  XAI_MODEL?: string;
+  JARVIS_INSTRUCTIONS?: string;
   RESEND_API_KEY?: string;
   MAIL_FROM?: string;
 }

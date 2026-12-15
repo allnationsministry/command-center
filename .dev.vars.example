@@ -3,7 +3,9 @@ APP_URL=http://localhost:8787
 OWNER_EMAIL=you@example.com
 # openssl rand -hex 32
 API_TOKEN=change-me
-# Optional
+# Optional: Jarvis AI (Grok is used first if both are set)
+XAI_API_KEY=
 ANTHROPIC_API_KEY=
+JARVIS_INSTRUCTIONS=
 RESEND_API_KEY=
 MAIL_FROM=Command Center <login@example.com>
