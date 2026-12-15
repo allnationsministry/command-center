@@ -1,0 +1,32 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "command-center",
+  "main": "worker/index.ts",
+  "compatibility_date": "2025-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // The built React app (npm run build → dist). Unknown paths fall back to index.html.
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/auth/*", "/healthz"]
+  },
+
+  // All data lives in one SQLite-backed Durable Object.
+  "durable_objects": { "bindings": [{ "name": "CC", "class_name": "CommandCenter" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CommandCenter"] }],
+
+  // Serve on your subdomain. Cloudflare creates the DNS record and HTTPS certificate.
+  "routes": [{ "pattern": "command.theblock.family", "custom_domain": true }],
+  "workers_dev": false,
+
+  // Non-secret settings. Secrets (OWNER_EMAIL, API_TOKEN, ANTHROPIC_API_KEY, RESEND_API_KEY)
+  // are set with `npx wrangler secret put NAME` or in the dashboard, never here.
+  "vars": {
+    "APP_URL": "https://command.theblock.family",
+    "APP_TIMEZONE": "America/Los_Angeles"
+  },
+
+  "observability": { "enabled": true }
+}

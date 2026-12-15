@@ -1,11 +1,11 @@
 // Data access: generic CRUD over every collection, recurring-item completion,
 // an append-only activity log with before/after snapshots, and batch undo.
 
-import crypto from "node:crypto";
 import type { DB } from "./db.ts";
 import { COLLECTION_MAP, COLLECTIONS, type ActivityEntry, type RecordItem } from "../shared/schema.ts";
 import { addMonths, advance, isISODate, todayIn } from "../shared/dates.ts";
 import { config } from "./config.ts";
+import { randomHex, randomId } from "./crypto.ts";
 
 export class HttpError extends Error {
   constructor(
@@ -40,8 +40,8 @@ interface Row {
 const COLUMN_FIELDS = new Set(["title", "done", "done_at", "last_done", "due_date", "comment"]);
 const READONLY = new Set(["id", "collection", "created_at", "updated_at", "deleted_at", "history"]);
 
-export const newId = () => crypto.randomBytes(9).toString("base64url");
-export const newBatch = () => crypto.randomBytes(8).toString("hex");
+export const newId = () => randomId(9);
+export const newBatch = () => randomHex(8);
 const now = () => new Date().toISOString();
 
 function rowToRecord(r: Row): RecordItem {
@@ -172,24 +172,25 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO records (id, collection, title, done, done_at, last_done, due_date, comment, data, created_at, updated_at, deleted_at)
-         VALUES (@id, @collection, @title, @done, @done_at, @last_done, @due_date, @comment, @data, @created_at, @updated_at, @deleted_at)
-         ON CONFLICT(id) DO UPDATE SET collection=@collection, title=@title, done=@done, done_at=@done_at, last_done=@last_done,
-           due_date=@due_date, comment=@comment, data=@data, updated_at=@updated_at, deleted_at=@deleted_at`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET collection=excluded.collection, title=excluded.title, done=excluded.done,
+           done_at=excluded.done_at, last_done=excluded.last_done, due_date=excluded.due_date, comment=excluded.comment,
+           data=excluded.data, updated_at=excluded.updated_at, deleted_at=excluded.deleted_at`,
       )
-      .run({
-        id: rec.id,
-        collection: rec.collection,
-        title: rec.title ?? "",
-        done: rec.done ? 1 : 0,
-        done_at: rec.done_at ?? null,
-        last_done: rec.last_done ?? null,
-        due_date: rec.due_date ?? null,
-        comment: rec.comment ?? "",
-        data: JSON.stringify(data),
-        created_at: rec.created_at,
-        updated_at: rec.updated_at,
-        deleted_at: deletedAt,
-      });
+      .run(
+        rec.id,
+        rec.collection,
+        rec.title ?? "",
+        rec.done ? 1 : 0,
+        rec.done_at ?? null,
+        rec.last_done ?? null,
+        rec.due_date ?? null,
+        rec.comment ?? "",
+        JSON.stringify(data),
+        rec.created_at,
+        rec.updated_at,
+        deletedAt,
+      );
   }
 
   private applyFields(collection: string, base: RecordItem, fields: Record<string, unknown>): RecordItem {

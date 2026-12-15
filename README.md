@@ -6,56 +6,61 @@ A private, single-user personal command center: native-feeling dark Apple-style 
 - **Every item** has a checkbox (done / paid), comment, due date and history. Recurring items (bills, debts, paydays, chores, checklist, car service) roll forward when checked off.
 - **Every change** (web, Jarvis, API, import) is logged with source, actor and timestamp, and can be undone.
 - **PWA:** on iPhone use Safari → Share → Add to Home Screen.
-- **No personal data in the repo.** Everything lives in the SQLite database in `DATA_DIR`.
+- **No personal data in the repo.** Everything lives in the app's database on Cloudflare; secrets are set as Cloudflare secrets.
 
 ## Stack
 
-React + Vite + Framer Motion front end; Node (Express 5) + SQLite (better-sqlite3) back end; passkeys via SimpleWebAuthn; Jarvis via the Anthropic API (Claude), with a built-in rule parser as fallback.
+Runs entirely on **Cloudflare**: a Worker serves the React app (Workers Static Assets) and the API; all data lives in one SQLite-backed **Durable Object**. React + Vite + Framer Motion front end; Hono for routing; passkeys via SimpleWebAuthn; Jarvis via the Anthropic API (Claude), with a built-in rule parser as fallback. Fits the Workers free plan.
 
 ```
-server/   API, auth, data store, Jarvis
+worker/   Cloudflare entry: static assets + routes /api and /auth to the Durable Object
+server/   API, auth, data store, Jarvis (runtime-independent; tests run it on Node)
 shared/   schema (collections & fields), date + recurrence helpers, summary logic
 src/      React app (modules/, components/)
-public/   manifest, service worker, icons
+public/   manifest, service worker, icons, _headers (security headers / CSP)
 ```
+
+## Deploy to Cloudflare
+
+The custom domain is set in `wrangler.jsonc` (`routes` and `APP_URL`). The domain's DNS must be on the same Cloudflare account; Cloudflare then creates the DNS record and HTTPS certificate itself.
+
+**Option 1: from the dashboard (no local tools).**
+1. Workers & Pages → **Create** → **Import a repository** → pick this repo and branch.
+2. Build command `npm run build`, deploy command `npx wrangler deploy`. Save and deploy.
+3. Worker → **Settings → Variables and Secrets**, add these as **Secret**: `OWNER_EMAIL`, `API_TOKEN`, and optionally `ANTHROPIC_API_KEY`, `RESEND_API_KEY`, `MAIL_FROM`. Redeploy once after adding them.
+
+**Option 2: from a terminal.**
+```bash
+npm install
+npx wrangler login
+npx wrangler secret put OWNER_EMAIL
+npx wrangler secret put API_TOKEN          # openssl rand -hex 32
+npx wrangler secret put ANTHROPIC_API_KEY  # optional
+npm run deploy
+```
+
+Then open your domain, sign in with `OWNER_EMAIL` and add a passkey in **Settings**. Without `RESEND_API_KEY`, the sign-in link is printed in the Worker's logs (dashboard → Worker → **Logs**, or `npx wrangler tail`). Use **Export** now and then for a backup.
 
 ## Run locally
 
 ```bash
 npm install
-cp .env.example .env      # set OWNER_EMAIL and API_TOKEN at least
-npm run dev               # API on :3001, app on http://localhost:5173
+cp .dev.vars.example .dev.vars   # set OWNER_EMAIL and API_TOKEN at least
+npm run dev                      # Worker on :8787 (local Durable Object), app with hot reload on http://localhost:5173
 ```
 
-Sign in with your `OWNER_EMAIL`. Without `RESEND_API_KEY` the magic link is printed in the server terminal. After signing in, open **Settings (gear) → Add passkey** so you can use Face ID / Touch ID from then on.
+The magic link is printed in the terminal. `API_TOKEN=... npm run demo-seed` fills an *empty* local database with generic sample data. Other scripts: `npm test`, `npm run typecheck`, `npm run build`.
 
-Optional: `npm run demo-seed` fills an *empty* database with generic sample data.
+## Configuration
 
-Other scripts: `npm test` (server tests), `npm run typecheck`, `npm run build`, `npm start` (production server; serves `dist/`).
-
-## Configuration (server secrets / env vars)
-
-| Variable | Purpose |
-|---|---|
-| `APP_URL` | Public HTTPS origin, e.g. `https://cc.example.com`. Passkeys and magic links are bound to it. |
-| `OWNER_EMAIL` | The only address allowed to sign in. |
-| `API_TOKEN` | Bearer token for the REST API (32+ random chars: `openssl rand -hex 32`). |
-| `ANTHROPIC_API_KEY` | Enables free-form Jarvis commands. Optional `ANTHROPIC_MODEL` (default `claude-opus-5-5`). |
-| `APP_TIMEZONE` | IANA zone for "today", recurrences and the morning brief, e.g. `America/Los_Angeles`. |
-| `RESEND_API_KEY`, `MAIL_FROM` | Email delivery for magic links (optional). |
-| `DATA_DIR` | Where the SQLite file lives. Mount persistent storage here. |
-| `PORT` | Default `3001`. |
-
-## Deploy
-
-Any host that runs a Docker container with a persistent volume works (Fly.io, Railway, Render, a VPS):
-
-```bash
-docker build -t command-center .
-docker run -d -p 3001:3001 -v cc-data:/data --env-file .env -e NODE_ENV=production command-center
-```
-
-Put it behind HTTPS on a stable domain (passkeys require it) and set `APP_URL` to that origin. Back up `DATA_DIR` (or use **Export** regularly).
+| Variable | Kind | Purpose |
+|---|---|---|
+| `APP_URL` | var (`wrangler.jsonc`) | Public HTTPS origin. Passkeys and magic links are bound to it. |
+| `APP_TIMEZONE` | var (`wrangler.jsonc`) | IANA zone for "today", recurrences and the morning brief. |
+| `OWNER_EMAIL` | secret | The only address allowed to sign in. |
+| `API_TOKEN` | secret | Bearer token for the REST API (32+ random chars: `openssl rand -hex 32`). |
+| `ANTHROPIC_API_KEY` | secret | Enables free-form Jarvis commands. Optional var `ANTHROPIC_MODEL` (default `claude-opus-5-5`). |
+| `RESEND_API_KEY`, `MAIL_FROM` | secret | Email delivery for magic links (optional). |
 
 ## Jarvis
 
@@ -88,9 +93,9 @@ All endpoints take either the browser session or `Authorization: Bearer $API_TOK
 Every record has `id, title, done, due_date, comment, last_done, created_at, updated_at`, plus collection fields. See `shared/schema.ts` or `GET /api/schema`. Log-style collections (`weigh_ins`, `fitness_tests`, `service_log`) use `due_date` as the entry date.
 
 ```bash
-curl -H "Authorization: Bearer $API_TOKEN" https://cc.example.com/api/summary?format=text
+curl -H "Authorization: Bearer $API_TOKEN" https://command.theblock.family/api/summary?format=text
 curl -H "Authorization: Bearer $API_TOKEN" -H "Content-Type: application/json" \
-     -d '{"title":"Oil change","due_date":"2027-02-01"}' https://cc.example.com/api/events
+     -d '{"title":"Oil change","due_date":"2027-02-01"}' https://command.theblock.family/api/events
 ```
 
 ## Security notes
@@ -98,4 +103,4 @@ curl -H "Authorization: Bearer $API_TOKEN" -H "Content-Type: application/json" \
 - Nothing is reachable without a session or the bearer token. The page is `noindex`, and `robots.txt` disallows everything.
 - Session cookies are httpOnly, SameSite=Lax, and Secure in production. Browser writes are origin-checked.
 - Magic links are single-use and expire after 15 minutes. Only hashes are stored. Requests are rate-limited and never reveal whether an address is valid.
-- Rotate `API_TOKEN` by changing the secret and restarting.
+- Rotate `API_TOKEN` by changing the secret (Cloudflare applies it right away).

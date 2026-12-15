@@ -1,13 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { openDb } from "./db.ts";
+import { openNodeDb } from "./db-node.ts";
+import { migrate } from "./db.ts";
 import { Store } from "./store.ts";
+import { initConfig } from "./config.ts";
 import { _test } from "./jarvis.ts";
 import { addMonths, advance, parseLooseDate } from "../shared/dates.ts";
 import { buildSummary, choreScheduledDate } from "../shared/logic.ts";
 
 const web = { source: "web", actor: "test" };
-const fresh = () => new Store(openDb(":memory:"));
+initConfig({ APP_TIMEZONE: "America/Los_Angeles" });
+const fresh = () => {
+  const db = openNodeDb();
+  migrate(db);
+  return new Store(db);
+};
 
 test("date helpers", () => {
   assert.equal(addMonths("2027-01-31", 1), "2027-02-28");

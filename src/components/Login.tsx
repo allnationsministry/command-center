@@ -29,7 +29,7 @@ export function Login({ status, onDone }: { status: { passkeys: number; ownerCon
     setBusy(true);
     try {
       const r = await api<{ message: string }>("/auth/magic/request", { body: { email } });
-      setMsg(r.message + (status.emailDelivery === "server-log" ? " Email isn't configured, so the link is in the server log." : ""));
+      setMsg(r.message + (status.emailDelivery === "server-log" ? " Email isn't set up, so the link is in the Worker's logs." : ""));
     } catch (e) {
       setMsg((e as Error).message);
     } finally {

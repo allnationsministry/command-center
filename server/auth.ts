@@ -1,8 +1,8 @@
 // Single-user auth: email magic link (bootstrap + fallback) and passkeys (WebAuthn).
 // Browser sessions use an httpOnly cookie; outside tools use the API bearer token.
 
-import crypto from "node:crypto";
-import express, { type NextFunction, type Request, type Response } from "express";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import {
   generateAuthenticationOptions,
   generateRegistrationOptions,
@@ -11,16 +11,21 @@ import {
 } from "@simplewebauthn/server";
 import type { DB } from "./db.ts";
 import { apiTokenEnabled, config } from "./config.ts";
+import { b64urlToBytes, bytesToB64url, randomId, safeEqual, sha256 } from "./crypto.ts";
 
 const COOKIE = "cc_session";
-const sha = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
-const token = () => crypto.randomBytes(32).toString("base64url");
+const token = () => randomId(32);
 
-export interface AuthedRequest extends Request {
-  auth?: { kind: "session" | "token"; actor: string };
+export interface AuthInfo {
+  kind: "session" | "token";
+  actor: string;
 }
+export type AppEnv = { Variables: { auth: AuthInfo } };
+type C = Context<AppEnv>;
 
-// ── tiny in-memory rate limiter ───────────────────────────────────────────
+export const clientIp = (c: Context) => c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for")?.split(",")[0].trim() ?? "local";
+
+// ── tiny in-memory rate limiter (lives as long as the Durable Object stays warm) ──
 const hits = new Map<string, number[]>();
 export function rateLimit(key: string, max: number, windowMs: number): boolean {
   const t = Date.now();
@@ -30,86 +35,91 @@ export function rateLimit(key: string, max: number, windowMs: number): boolean {
   return list.length <= max;
 }
 
-function safeEqual(a: string, b: string) {
-  const ab = Buffer.from(sha(a));
-  const bb = Buffer.from(sha(b));
-  return crypto.timingSafeEqual(ab, bb);
-}
+const body = async (c: C): Promise<Record<string, any>> => {
+  try {
+    return (await c.req.json()) ?? {};
+  } catch {
+    return {};
+  }
+};
 
 export function createAuth(db: DB) {
-  const router = express.Router();
+  const app = new Hono<AppEnv>();
 
-  // Short-lived WebAuthn challenges, keyed by a random cookie value.
-  const challenges = new Map<string, { challenge: string; expires: number }>();
-  const putChallenge = (res: Response, challenge: string) => {
+  // Short-lived WebAuthn challenges, stored in the database so they survive a restart.
+  db.exec("CREATE TABLE IF NOT EXISTS challenges (id TEXT PRIMARY KEY, challenge TEXT NOT NULL, expires INTEGER NOT NULL)");
+  const putChallenge = (c: C, challenge: string) => {
     const id = token();
-    challenges.set(id, { challenge, expires: Date.now() + 5 * 60_000 });
-    res.cookie("cc_chal", id, { httpOnly: true, sameSite: "strict", secure: config.production, maxAge: 5 * 60_000, path: "/auth" });
+    db.prepare("DELETE FROM challenges WHERE expires < ?").run(Date.now());
+    db.prepare("INSERT INTO challenges (id, challenge, expires) VALUES (?, ?, ?)").run(id, challenge, Date.now() + 5 * 60_000);
+    setCookie(c, "cc_chal", id, { httpOnly: true, sameSite: "Strict", secure: config.production, maxAge: 300, path: "/auth" });
   };
-  const takeChallenge = (req: Request): string | null => {
-    const id = req.cookies?.cc_chal;
-    const c = id ? challenges.get(id) : undefined;
-    if (id) challenges.delete(id);
-    return c && c.expires > Date.now() ? c.challenge : null;
+  const takeChallenge = (c: C): string | null => {
+    const id = getCookie(c, "cc_chal");
+    if (!id) return null;
+    const row = db.prepare("SELECT challenge, expires FROM challenges WHERE id = ?").get(id) as { challenge: string; expires: number } | undefined;
+    db.prepare("DELETE FROM challenges WHERE id = ?").run(id);
+    return row && row.expires > Date.now() ? row.challenge : null;
   };
 
-  function startSession(req: Request, res: Response) {
+  async function startSession(c: C) {
     const t = token();
     const expires = new Date(Date.now() + config.sessionDays * 86400_000);
     db.prepare("INSERT INTO sessions (token_hash, created_at, expires_at, user_agent) VALUES (?, ?, ?, ?)").run(
-      sha(t),
+      await sha256(t),
       new Date().toISOString(),
       expires.toISOString(),
-      String(req.headers["user-agent"] ?? "").slice(0, 200),
+      (c.req.header("user-agent") ?? "").slice(0, 200),
     );
-    res.cookie(COOKIE, t, { httpOnly: true, sameSite: "lax", secure: config.production, expires, path: "/" });
+    setCookie(c, COOKIE, t, { httpOnly: true, sameSite: "Lax", secure: config.production, expires, path: "/" });
   }
 
-  function sessionValid(req: Request): boolean {
-    const t = req.cookies?.[COOKIE];
+  async function sessionValid(c: Context): Promise<boolean> {
+    const t = getCookie(c, COOKIE);
     if (!t) return false;
-    const row = db.prepare("SELECT expires_at FROM sessions WHERE token_hash = ?").get(sha(t)) as { expires_at: string } | undefined;
+    const row = db.prepare("SELECT expires_at FROM sessions WHERE token_hash = ?").get(await sha256(t)) as { expires_at: string } | undefined;
     return !!row && row.expires_at > new Date().toISOString();
   }
 
   const passkeyCount = () => (db.prepare("SELECT COUNT(*) AS n FROM passkeys").get() as { n: number }).n;
 
   /** Middleware: accept a valid session cookie OR the API bearer token. */
-  function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
-    const header = req.headers.authorization ?? "";
+  const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
+    const header = c.req.header("authorization") ?? "";
     if (header.startsWith("Bearer ")) {
-      if (apiTokenEnabled() && safeEqual(header.slice(7).trim(), config.apiToken)) {
-        req.auth = { kind: "token", actor: String(req.headers["x-actor"] ?? "api-client").slice(0, 60) };
+      if (apiTokenEnabled() && (await safeEqual(header.slice(7).trim(), config.apiToken))) {
+        c.set("auth", { kind: "token", actor: (c.req.header("x-actor") ?? "api-client").slice(0, 60) });
         return next();
       }
-      if (!rateLimit(`badtoken:${req.ip}`, 20, 60_000)) return res.status(429).json({ error: "Too many attempts" });
-      return res.status(401).json({ error: "Invalid token" });
+      if (!rateLimit(`badtoken:${clientIp(c)}`, 20, 60_000)) return c.json({ error: "Too many attempts" }, 429);
+      return c.json({ error: "Invalid token" }, 401);
     }
-    if (sessionValid(req)) {
-      req.auth = { kind: "session", actor: "owner" };
+    if (await sessionValid(c)) {
+      c.set("auth", { kind: "session", actor: "owner" });
       return next();
     }
-    return res.status(401).json({ error: "Not signed in" });
-  }
+    return c.json({ error: "Not signed in" }, 401);
+  };
+  const sessionOnly = (c: C) => (c.get("auth")?.kind === "session" ? null : c.json({ error: "Only allowed from a signed-in browser" }, 403));
 
-  router.get("/status", (req, res) => {
-    res.json({
-      authenticated: sessionValid(req),
+  app.get("/status", async (c) =>
+    c.json({
+      authenticated: await sessionValid(c),
       passkeys: passkeyCount(),
       ownerConfigured: !!config.ownerEmail,
       emailDelivery: config.resendKey ? "email" : "server-log",
-    });
-  });
+    }),
+  );
 
   // ── magic link ────────────────────────────────────────────────────────────
-  router.post("/magic/request", async (req, res) => {
-    const email = String(req.body?.email ?? "").trim().toLowerCase();
-    if (!rateLimit(`magic:${req.ip}`, 5, 15 * 60_000)) return res.status(429).json({ error: "Too many requests, try later" });
+  app.post("/magic/request", async (c) => {
+    const email = String((await body(c)).email ?? "").trim().toLowerCase();
+    if (!rateLimit(`magic:${clientIp(c)}`, 5, 15 * 60_000)) return c.json({ error: "Too many requests, try later" }, 429);
     // Always answer the same way so the owner's address can't be probed.
-    res.json({ ok: true, message: "If that address is the owner's, a sign-in link is on its way." });
-    if (!config.ownerEmail || email !== config.ownerEmail) return;
+    const reply = c.json({ ok: true, message: "If that address is the owner's, a sign-in link is on its way." });
+    if (!config.ownerEmail || email !== config.ownerEmail) return reply;
     const t = token();
-    db.prepare("INSERT INTO magic_links (token_hash, expires_at) VALUES (?, ?)").run(sha(t), new Date(Date.now() + 15 * 60_000).toISOString());
+    db.prepare("INSERT INTO magic_links (token_hash, expires_at) VALUES (?, ?)").run(await sha256(t), new Date(Date.now() + 15 * 60_000).toISOString());
     const link = `${config.appUrl}/auth/magic/verify?token=${t}`;
     if (config.resendKey) {
       try {
@@ -128,26 +138,29 @@ export function createAuth(db: DB) {
         console.error("[auth] magic link email failed:", e);
       }
     } else {
-      console.log(`\n[auth] Magic sign-in link (valid 15 min):\n${link}\n`);
+      console.log(`[auth] Magic sign-in link (valid 15 min): ${link}`);
     }
+    return reply;
   });
 
-  router.get("/magic/verify", (req, res) => {
-    const t = String(req.query.token ?? "");
-    if (!rateLimit(`verify:${req.ip}`, 10, 15 * 60_000)) return res.status(429).send("Too many attempts");
-    const row = db.prepare("SELECT expires_at, used_at FROM magic_links WHERE token_hash = ?").get(sha(t)) as
+  app.get("/magic/verify", async (c) => {
+    const t = c.req.query("token") ?? "";
+    if (!rateLimit(`verify:${clientIp(c)}`, 10, 15 * 60_000)) return c.text("Too many attempts", 429);
+    const h = await sha256(t);
+    const row = db.prepare("SELECT expires_at, used_at FROM magic_links WHERE token_hash = ?").get(h) as
       | { expires_at: string; used_at: string | null }
       | undefined;
-    if (!row || row.used_at || row.expires_at < new Date().toISOString()) return res.redirect("/?login=expired");
-    db.prepare("UPDATE magic_links SET used_at = ? WHERE token_hash = ?").run(new Date().toISOString(), sha(t));
+    if (!row || row.used_at || row.expires_at < new Date().toISOString()) return c.redirect("/?login=expired");
+    db.prepare("UPDATE magic_links SET used_at = ? WHERE token_hash = ?").run(new Date().toISOString(), h);
     db.prepare("DELETE FROM magic_links WHERE expires_at < ?").run(new Date().toISOString());
-    startSession(req, res);
-    res.redirect("/?welcome=1");
+    await startSession(c);
+    return c.redirect("/?welcome=1");
   });
 
   // ── passkeys ──────────────────────────────────────────────────────────────
-  router.post("/passkey/register/options", requireAuth, async (req: AuthedRequest, res) => {
-    if (req.auth?.kind !== "session") return res.status(403).json({ error: "Passkeys can only be added from a signed-in browser" });
+  app.post("/passkey/register/options", requireAuth, async (c) => {
+    const denied = sessionOnly(c);
+    if (denied) return denied;
     const existing = db.prepare("SELECT id, transports FROM passkeys").all() as { id: string; transports: string | null }[];
     const options = await generateRegistrationOptions({
       rpName: "Command Center",
@@ -158,52 +171,49 @@ export function createAuth(db: DB) {
       excludeCredentials: existing.map((p) => ({ id: p.id, transports: p.transports ? JSON.parse(p.transports) : undefined })),
       authenticatorSelection: { residentKey: "preferred", userVerification: "preferred" },
     });
-    putChallenge(res, options.challenge);
-    res.json(options);
+    putChallenge(c, options.challenge);
+    return c.json(options);
   });
 
-  router.post("/passkey/register/verify", requireAuth, async (req: AuthedRequest, res) => {
-    if (req.auth?.kind !== "session") return res.status(403).json({ error: "Forbidden" });
-    const expectedChallenge = takeChallenge(req);
-    if (!expectedChallenge) return res.status(400).json({ error: "Challenge expired, try again" });
+  app.post("/passkey/register/verify", requireAuth, async (c) => {
+    const denied = sessionOnly(c);
+    if (denied) return denied;
+    const expectedChallenge = takeChallenge(c);
+    if (!expectedChallenge) return c.json({ error: "Challenge expired, try again" }, 400);
+    const b = await body(c);
     try {
-      const v = await verifyRegistrationResponse({
-        response: req.body.response,
-        expectedChallenge,
-        expectedOrigin: config.appUrl,
-        expectedRPID: config.rpId,
-      });
-      if (!v.verified || !v.registrationInfo) return res.status(400).json({ error: "Verification failed" });
+      const v = await verifyRegistrationResponse({ response: b.response, expectedChallenge, expectedOrigin: config.appUrl, expectedRPID: config.rpId });
+      if (!v.verified || !v.registrationInfo) return c.json({ error: "Verification failed" }, 400);
       const { credential } = v.registrationInfo;
       db.prepare("INSERT INTO passkeys (id, public_key, counter, transports, name, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
         credential.id,
-        Buffer.from(credential.publicKey),
+        bytesToB64url(credential.publicKey),
         credential.counter,
         JSON.stringify(credential.transports ?? []),
-        String(req.body.name ?? "Passkey").slice(0, 60),
+        String(b.name ?? "Passkey").slice(0, 60),
         new Date().toISOString(),
       );
-      res.json({ ok: true });
+      return c.json({ ok: true });
     } catch (e) {
-      res.status(400).json({ error: (e as Error).message });
+      return c.json({ error: (e as Error).message }, 400);
     }
   });
 
-  router.post("/passkey/login/options", async (req, res) => {
-    if (!rateLimit(`pk:${req.ip}`, 20, 15 * 60_000)) return res.status(429).json({ error: "Too many attempts" });
+  app.post("/passkey/login/options", async (c) => {
+    if (!rateLimit(`pk:${clientIp(c)}`, 20, 15 * 60_000)) return c.json({ error: "Too many attempts" }, 429);
     const options = await generateAuthenticationOptions({ rpID: config.rpId, userVerification: "preferred" });
-    putChallenge(res, options.challenge);
-    res.json(options);
+    putChallenge(c, options.challenge);
+    return c.json(options);
   });
 
-  router.post("/passkey/login/verify", async (req, res) => {
-    const expectedChallenge = takeChallenge(req);
-    if (!expectedChallenge) return res.status(400).json({ error: "Challenge expired, try again" });
-    const response = req.body?.response;
+  app.post("/passkey/login/verify", async (c) => {
+    const expectedChallenge = takeChallenge(c);
+    if (!expectedChallenge) return c.json({ error: "Challenge expired, try again" }, 400);
+    const response = (await body(c)).response;
     const row = db.prepare("SELECT * FROM passkeys WHERE id = ?").get(String(response?.id ?? "")) as
-      | { id: string; public_key: Buffer; counter: number; transports: string | null }
+      | { id: string; public_key: string; counter: number; transports: string | null }
       | undefined;
-    if (!row) return res.status(400).json({ error: "Unknown passkey" });
+    if (!row) return c.json({ error: "Unknown passkey" }, 400);
     try {
       const v = await verifyAuthenticationResponse({
         response,
@@ -212,47 +222,43 @@ export function createAuth(db: DB) {
         expectedRPID: config.rpId,
         credential: {
           id: row.id,
-          publicKey: new Uint8Array(row.public_key),
+          publicKey: b64urlToBytes(row.public_key) as Uint8Array<ArrayBuffer>,
           counter: row.counter,
           transports: row.transports ? JSON.parse(row.transports) : undefined,
         },
       });
-      if (!v.verified) return res.status(400).json({ error: "Verification failed" });
-      db.prepare("UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?").run(
-        v.authenticationInfo.newCounter,
-        new Date().toISOString(),
-        row.id,
-      );
-      startSession(req, res);
-      res.json({ ok: true });
+      if (!v.verified) return c.json({ error: "Verification failed" }, 400);
+      db.prepare("UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?").run(v.authenticationInfo.newCounter, new Date().toISOString(), row.id);
+      await startSession(c);
+      return c.json({ ok: true });
     } catch (e) {
-      res.status(400).json({ error: (e as Error).message });
+      return c.json({ error: (e as Error).message }, 400);
     }
   });
 
-  router.get("/passkeys", requireAuth, (_req, res) => {
-    res.json(db.prepare("SELECT id, name, created_at, last_used_at FROM passkeys ORDER BY created_at").all());
+  app.get("/passkeys", requireAuth, (c) => c.json(db.prepare("SELECT id, name, created_at, last_used_at FROM passkeys ORDER BY created_at").all()));
+
+  app.delete("/passkeys/:id", requireAuth, (c) => {
+    const denied = sessionOnly(c);
+    if (denied) return denied;
+    db.prepare("DELETE FROM passkeys WHERE id = ?").run(c.req.param("id"));
+    return c.json({ ok: true });
   });
 
-  router.delete("/passkeys/:id", requireAuth, (req: AuthedRequest, res) => {
-    if (req.auth?.kind !== "session") return res.status(403).json({ error: "Forbidden" });
-    db.prepare("DELETE FROM passkeys WHERE id = ?").run(req.params.id);
-    res.json({ ok: true });
+  app.post("/logout", async (c) => {
+    const t = getCookie(c, COOKIE);
+    if (t) db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(await sha256(t));
+    deleteCookie(c, COOKIE, { path: "/" });
+    return c.json({ ok: true });
   });
 
-  router.post("/logout", (req, res) => {
-    const t = req.cookies?.[COOKIE];
-    if (t) db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(sha(t));
-    res.clearCookie(COOKIE, { path: "/" });
-    res.json({ ok: true });
-  });
-
-  router.post("/logout-everywhere", requireAuth, (req: AuthedRequest, res) => {
-    if (req.auth?.kind !== "session") return res.status(403).json({ error: "Forbidden" });
+  app.post("/logout-everywhere", requireAuth, (c) => {
+    const denied = sessionOnly(c);
+    if (denied) return denied;
     db.prepare("DELETE FROM sessions").run();
-    res.clearCookie(COOKIE, { path: "/" });
-    res.json({ ok: true });
+    deleteCookie(c, COOKIE, { path: "/" });
+    return c.json({ ok: true });
   });
 
-  return { router, requireAuth };
+  return { app, requireAuth };
 }

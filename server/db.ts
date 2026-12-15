@@ -1,20 +1,20 @@
-import Database from "better-sqlite3";
-import fs from "node:fs";
-import path from "node:path";
-import { config } from "./config.ts";
+// Storage interface shared by the Cloudflare Durable Object (production) and
+// better-sqlite3 (tests and scripts). Only a small synchronous subset is used.
 
-export type DB = Database.Database;
-
-export function openDb(file = path.join(config.dataDir, "command-center.db")): DB {
-  if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
-  const db = new Database(file);
-  db.pragma("journal_mode = WAL");
-  db.pragma("foreign_keys = ON");
-  migrate(db);
-  return db;
+export interface Stmt {
+  get(...params: unknown[]): unknown;
+  all(...params: unknown[]): unknown[];
+  run(...params: unknown[]): unknown;
 }
 
-function migrate(db: DB) {
+export interface DB {
+  prepare(sql: string): Stmt;
+  /** Runs one or more statements without parameters. */
+  exec(sql: string): void;
+  transaction<T>(fn: () => T): () => T;
+}
+
+export function migrate(db: DB) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS records (
       id TEXT PRIMARY KEY,
@@ -64,7 +64,7 @@ function migrate(db: DB) {
     );
     CREATE TABLE IF NOT EXISTS passkeys (
       id TEXT PRIMARY KEY,
-      public_key BLOB NOT NULL,
+      public_key TEXT NOT NULL,
       counter INTEGER NOT NULL DEFAULT 0,
       transports TEXT,
       name TEXT,

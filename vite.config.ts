@@ -6,8 +6,8 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      "/api": "http://localhost:3001",
-      "/auth": "http://localhost:3001",
+      "/api": "http://localhost:8787",
+      "/auth": "http://localhost:8787",
     },
   },
   build: { outDir: "dist", sourcemap: false },

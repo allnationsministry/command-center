@@ -1,15 +1,21 @@
 // Fills an EMPTY database with generic sample data so you can try the app.
-// Usage: npm run demo-seed   (refuses to run if the database already has records)
-import { openDb } from "../server/db.ts";
-import { Store } from "../server/store.ts";
-import { addDays } from "../shared/dates.ts";
+// Usage (with `npm run dev` running):  API_TOKEN=... npm run demo-seed -- http://localhost:8787
+// Refuses to run if the database already has records (pass --force to override).
+import { addDays, todayIn } from "../shared/dates.ts";
 
-const store = new Store(openDb());
-if (Object.values(store.all()).some((l) => l.length) && !process.argv.includes("--force")) {
-  console.error("Database is not empty; refusing to seed. Pass --force to add samples anyway.");
+const base = process.argv.find((a) => /^https?:\/\//.test(a)) ?? "http://localhost:8787";
+const token = process.env.API_TOKEN;
+if (!token) {
+  console.error("Set API_TOKEN to the same value the server uses.");
   process.exit(1);
 }
-const t = store.today();
+async function api(path: string, init: RequestInit = {}) {
+  const r = await fetch(base + path, { ...init, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Actor": "demo-seed" } });
+  if (!r.ok) throw new Error(`${path}: ${r.status} ${await r.text()}`);
+  return r.json();
+}
+
+const t = todayIn(process.env.APP_TIMEZONE || "America/Los_Angeles");
 const d = (n: number) => addDays(t, n);
 const shifts = Array.from({ length: 21 }, (_, i) => i).flatMap((i) => {
   const wd = new Date(d(i) + "T12:00:00Z").getUTCDay();
@@ -17,8 +23,7 @@ const shifts = Array.from({ length: 21 }, (_, i) => i).flatMap((i) => {
   return [{ due_date: d(i), shift_type: wd % 2 ? "day" : "swing", start_time: wd % 2 ? "07:00" : "15:00", end_time: wd % 2 ? "15:30" : "23:30" }];
 });
 
-const out = store.importAll(
-  {
+const payload = {
     collections: {
       priorities: [{ title: "Finish quarterly report", rank: 1 }, { title: "Call the insurance company", rank: 2 }, { title: "30-minute run", rank: 3 }],
       checklist: [{ title: "Drink 3L water", due_date: t }, { title: "Read 20 pages", due_date: t, time_of_day: "evening" }, { title: "Stretch", due_date: t, time_of_day: "morning" }],
@@ -53,7 +58,12 @@ const out = store.importAll(
       goals: [{ title: "Emergency fund to $10k", progress: 82, category: "Money" }, { title: "Learn Spanish basics", progress: 30, category: "Growth" }],
       tasks: [{ title: "Book flights for spring trip", due_date: d(5), priority: "high" }, { title: "Renew passport", due_date: d(25) }, { title: "Back up laptop" }],
     },
-  },
-  { source: "import", actor: "demo-seed" },
-);
+};
+
+const state = await api("/api/state");
+if (Object.values(state.records as Record<string, unknown[]>).some((l) => l.length) && !process.argv.includes("--force")) {
+  console.error("Database is not empty; refusing to seed. Pass --force to add samples anyway.");
+  process.exit(1);
+}
+const out = await api("/api/import", { method: "POST", body: JSON.stringify(payload) });
 console.log("Seeded:", out.stats);

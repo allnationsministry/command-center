@@ -1,0 +1,9 @@
+# Local settings for `npm run dev` (copy to .dev.vars; never commit it). Placeholders only.
+APP_URL=http://localhost:8787
+OWNER_EMAIL=you@example.com
+# openssl rand -hex 32
+API_TOKEN=change-me
+# Optional
+ANTHROPIC_API_KEY=
+RESEND_API_KEY=
+MAIL_FROM=Command Center <login@example.com>
